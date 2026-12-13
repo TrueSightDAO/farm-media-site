@@ -9,6 +9,7 @@ const ytThumb = (id) => `https://img.youtube.com/vi/${id}/hqdefault.jpg`;
 const PREVIEWS_INDEX = `${S3}/previews.json`;
 const PREVIEW_STEMS = new Map(); // ns -> Set(stem) of previews that actually exist
 const RAW_FILES = new Map(); // ns -> { filename: ext } straight from S3
+const WEB_STEMS = new Map(); // ns -> Set(stem) of clips that have a web/ rendition
 const PROVENANCE = new Map(); // ns -> Set(zip basenames) the manifest says it came from
 
 const TYPE_ORDER = ["farm", "facility", "event", "partner", "program", "unsorted"];
@@ -64,12 +65,27 @@ function gpsOf(it) {
   return { lat, lng };
 }
 
+/* A web/ rendition is the SAME clip as the raw original, re-encoded: duration
+ * matches to within milliseconds, but it is H.264 instead of HEVC, downscaled,
+ * and has the iPhone rotation baked into the pixels. Chrome and Firefox cannot
+ * decode HEVC at all, so for these clips the raw object is a black box while
+ * the rendition plays everywhere -- so prefer it and keep raw as the fallback. */
+function hasWeb(ns, stem) {
+  const set = WEB_STEMS.get(ns);
+  return !!(set && stem && set.has(stem));
+}
+
 /* Kept separate from normalize() because it.ns can be re-pointed after load by
  * resolveNamespaces(), which changes both the preview and raw paths. */
 function applyPreview(it) {
   it.preview =
     it.file && hasPreview(it.ns, it.stem) ? `${S3}/previews/${it.ns}/${it.stem}.jpg` : null;
   it.rawUrl = it.file && it.isVideo ? `${S3}/raw/${it.ns}/${encodeURIComponent(it.file)}` : null;
+  it.webUrl =
+    it.file && it.isVideo && hasWeb(it.ns, it.stem)
+      ? `${S3}/web/${it.ns}/${encodeURIComponent(it.stem)}.mp4`
+      : null;
+  it.playUrl = it.webUrl || it.rawUrl;
   return it;
 }
 
@@ -381,6 +397,15 @@ async function loadPreviewIndex() {
     Object.entries(d.raw || {}).forEach(([ns, files]) => {
       if (files && typeof files === "object") RAW_FILES.set(ns, files);
     });
+    /* web/ is keyed by the RAW filename (all .MOV); the object is always
+     * <stem>.mp4, so the extension is dropped, never reused. */
+    Object.entries(d.web || {}).forEach(([ns, files]) => {
+      if (!files || typeof files !== "object") return;
+      WEB_STEMS.set(ns, new Set(Object.keys(files).map((f) => String(f).replace(/\.[^.]+$/, ""))));
+    });
+    let webClips = 0;
+    WEB_STEMS.forEach((set) => (webClips += set.size));
+    if (webClips) console.info(`${webClips} clip(s) have a web/ rendition; lightbox will prefer it`);
   } catch (e) {
     console.warn("previews.json unavailable; deriving preview URLs optimistically", e);
   }
@@ -623,8 +648,10 @@ function openItem(idOrKey, push = true) {
   let body = "";
   if (it.yt) {
     body = `<iframe src="https://www.youtube.com/embed/${it.yt}?autoplay=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
-  } else if (it.isVideo && it.rawUrl) {
-    body = `<video src="${it.rawUrl}" ${it.preview ? `poster="${it.preview}"` : ""} controls autoplay playsinline></video>`;
+  } else if (it.isVideo && it.playUrl) {
+    /* data-source lets the rendition-vs-raw choice be inspected in devtools
+     * without adding visible chrome to the lightbox. */
+    body = `<video src="${it.playUrl}" data-source="${it.webUrl ? "web" : "raw"}" ${it.preview ? `poster="${it.preview}"` : ""} controls autoplay playsinline></video>`;
   } else if (it.preview) {
     body = `<img src="${it.preview}" alt="">`;
   } else {
