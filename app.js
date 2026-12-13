@@ -65,8 +65,6 @@ function gpsOf(it) {
   return { lat, lng };
 }
 
-/* Kept separate from normalize() because it.ns can be re-pointed after load by
- * resolveNamespaces(), which changes both the preview and raw paths. */
 /* A web/ rendition is the SAME clip as the raw original, re-encoded: duration
  * matches to within milliseconds, but it is H.264 instead of HEVC, downscaled,
  * and has the iPhone rotation baked into the pixels. Chrome and Firefox cannot
@@ -77,6 +75,8 @@ function hasWeb(ns, stem) {
   return !!(set && stem && set.has(stem));
 }
 
+/* Kept separate from normalize() because it.ns can be re-pointed after load by
+ * resolveNamespaces(), which changes both the preview and raw paths. */
 function applyPreview(it) {
   it.preview =
     it.file && hasPreview(it.ns, it.stem) ? `${S3}/previews/${it.ns}/${it.stem}.jpg` : null;
