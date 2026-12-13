@@ -25,7 +25,11 @@
 
 <main>
   <aside id="facets">
-    <input id="q" type="search" placeholder="Search names, transcripts&hellip;" autocomplete="off">
+    <div class="facet-top">
+      <input id="q" type="search" placeholder="Search names, transcripts&hellip;" autocomplete="off">
+      <button id="facet-toggle" class="facet-toggle" type="button" aria-expanded="false" aria-controls="facet-body">Filters</button>
+    </div>
+    <div id="facet-body">
     <div class="facet-block">
       <h2>Kind</h2>
       <div id="facet-type"></div>
@@ -36,6 +40,7 @@
     </div>
     <button id="reset" class="ghost">Reset filters</button>
     <p id="stats" class="stats"></p>
+    </div>
   </aside>
 
   <section id="stage">
