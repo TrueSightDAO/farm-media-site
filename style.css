@@ -149,3 +149,6 @@ button.ghost:hover{border-color:var(--saffron); color:var(--cacao)}
   #stage{flex:1; min-height:0}
   .brand p{display:none}
 }
+
+#lb-zip{color:#8d7f6f; font-size:11.5px; text-align:center; margin:6px 0 0; word-break:break-word}
+#lb-zip.off{display:none}

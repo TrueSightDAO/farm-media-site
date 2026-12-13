@@ -97,7 +97,7 @@ function sourceZips(d) {
   const walk = (v, depth) => {
     if (depth > 4 || v == null) return;
     if (typeof v === "string") {
-      const m = v.match(/([^\/\\]+\.zip)\b/i);
+      const m = v.match(/([A-Za-z0-9._-]+\.zip)\b/i);
       if (m) out.add(m[1]);
       return;
     }
@@ -146,6 +146,7 @@ function normalize(it, ns, id) {
     date: dateOf(it),
     transcript: it.transcription || "",
     duration: it.duration_s || null,
+    sourceZip: it.source_zip || null,
   });
 }
 
@@ -153,6 +154,33 @@ const fmtDate = (d) =>
   d ? d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "undated";
 
 const thumbFor = (it) => (it.yt ? ytThumb(it.yt) : it.preview);
+
+/* Stable permalink key. Deliberately NOT `it.id`: that is a positional array
+ * index assigned after sorting, so re-sorting a manifest would silently point an
+ * existing shared link at a different clip. Every item has a unique ns/file. */
+const itemKey = (it) => `${it.ns}/${it.file || ""}`;
+const KEY_TO_ITEM = new Map();
+
+const zipName = (s) => {
+  const m = String(s || "").match(/([A-Za-z0-9._-]+\.zip)\b/i);
+  return m ? m[1] : "";
+};
+
+/* Zip provenance, display only and never a guess (precedence per Envoy):
+ *   1. the item's own source_zip
+ *   2. the namespace's single recorded zip ("folder-level")
+ *   3. several recorded -> list them as candidates
+ *   4. none -> null, so the caller renders nothing.
+ * event-media has 12 zips across 405 items; choosing one would look right and be
+ * unfalsifiable, so an ambiguous namespace is always listed, never resolved. */
+function zipFor(it) {
+  const own = zipName(it.sourceZip);
+  if (own) return { kind: "item", label: own };
+  const zips = [...(PROVENANCE.get(it.ns) || [])].map(zipName).filter(Boolean).sort();
+  if (zips.length === 1) return { kind: "folder", label: zips[0] };
+  if (zips.length > 1) return { kind: "candidates", label: zips.join(", ") };
+  return null;
+}
 
 /* ---------- load ---------- */
 
@@ -335,6 +363,8 @@ function sortItems() {
     return a.ns.localeCompare(b.ns) || a.file.localeCompare(b.file);
   });
   ITEMS.forEach((it, i) => (it.id = i));
+  KEY_TO_ITEM.clear();
+  ITEMS.forEach((it) => KEY_TO_ITEM.set(itemKey(it), it));
 }
 
 /* Pull the authoritative preview/raw index: 31 namespaces, 2,374 stems.
@@ -449,7 +479,18 @@ function initMap() {
   }).addTo(map);
   cluster = L.markerClusterGroup({ maxClusterRadius: 45, chunkedLoading: true });
   map.addLayer(cluster);
+  /* A cluster click is only a zoom, so moveend covers it along with pans and
+   * pinch. replaceState (not push) so the address bar tracks the view without
+   * shredding the Back button. */
+  map.on("moveend", () => {
+    if (URL_READY) writeUrl({ push: false });
+  });
 }
+
+/* A shared view that has not been applied yet. While set, the default
+ * fitBounds is skipped -- otherwise the auto-fit immediately overwrites the
+ * view the link asked for and moveend then persists the wrong one. */
+let PENDING_VIEW = null;
 
 function renderMap(items) {
   initMap();
@@ -470,7 +511,7 @@ function renderMap(items) {
     markers.push(m);
   });
   cluster.addLayers(markers);
-  if (pts.length) map.fitBounds(pts, { padding: [28, 28], maxZoom: 9 });
+  if (pts.length && !PENDING_VIEW) map.fitBounds(pts, { padding: [28, 28], maxZoom: 9 });
   const bad = items.filter((it) => it.gpsSuspect).length;
   document.getElementById("mapcount").textContent =
     `${pts.length} of ${items.length} shown have GPS coordinates` +
@@ -561,9 +602,21 @@ function filterTo(ns) {
 
 /* ---------- lightbox ---------- */
 
-function openItem(id) {
-  const it = ITEMS[id];
-  if (!it) return;
+function openItem(idOrKey, push = true) {
+  const it =
+    typeof idOrKey === "number" ? ITEMS[idOrKey] : KEY_TO_ITEM.get(String(idOrKey));
+  if (!it) {
+    /* A deep link to an item this build no longer carries must say so; an empty
+     * frame reads as a rendering bug rather than as a stale link. */
+    document.getElementById("lb-body").innerHTML =
+      `<p class="empty">This item is no longer in the archive — the manifest it came from has changed.</p>`;
+    document.getElementById("lb-title").textContent = `Not found: ${String(idOrKey)}`;
+    setZipRow(null);
+    document.getElementById("lightbox").classList.add("on");
+    CURRENT_ITEM_KEY = String(idOrKey);
+    writeUrl({ push, item: CURRENT_ITEM_KEY });
+    return;
+  }
   let body = "";
   if (it.yt) {
     body = `<iframe src="https://www.youtube.com/embed/${it.yt}?autoplay=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
@@ -576,12 +629,34 @@ function openItem(id) {
   }
   document.getElementById("lb-body").innerHTML = body;
   document.getElementById("lb-title").textContent = `${titleize(it.ns)} — ${it.file || "(no filename)"}`;
+  setZipRow(zipFor(it));
   document.getElementById("lightbox").classList.add("on");
+  CURRENT_ITEM_KEY = itemKey(it);
+  writeUrl({ push, item: CURRENT_ITEM_KEY });
+}
+
+/* "From: x.zip" for a known archive; an explicitly labelled candidate list when
+ * the namespace holds several; nothing at all when no archive was recorded, so
+ * absence stays visible instead of being papered over with a plausible name. */
+function setZipRow(z) {
+  const el = document.getElementById("lb-zip");
+  if (!el) return;
+  if (!z) {
+    el.textContent = "";
+    el.classList.add("off");
+    return;
+  }
+  el.classList.remove("off");
+  el.textContent = z.kind === "candidates" ? `From one of: ${z.label}` : `From: ${z.label}`;
+  el.title = z.kind === "folder" ? "the only archive recorded for this collection" : "";
 }
 
 function closeLightbox() {
   document.getElementById("lightbox").classList.remove("on");
   document.getElementById("lb-body").innerHTML = "";
+  const wasOpen = CURRENT_ITEM_KEY !== null;
+  CURRENT_ITEM_KEY = null;
+  if (wasOpen) writeUrl({ item: null });
 }
 
 /* ---------- views ---------- */
@@ -631,6 +706,70 @@ function render() {
   else renderNames(items);
 }
 
+/* ---------- deep links ---------- */
+/* ?lat=<4dp>&lng=<4dp>&z=<zoom>&item=<ns>/<file>
+ * View and open item are independent: a shared map position restores the same
+ * view, a shared item restores the same dialog, both together round-trip. */
+let URL_READY = false;
+let APPLYING_URL = false;
+let CURRENT_ITEM_KEY = null;
+
+const fnum = (s) => {
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : null;
+};
+
+function readUrlState() {
+  const q = new URLSearchParams(location.search);
+  const lat = fnum(q.get("lat"));
+  const lng = fnum(q.get("lng"));
+  const z = fnum(q.get("z"));
+  /* Reject out-of-range or half-written coordinates rather than flying the map
+   * into the sea of Japan on a typo'd share link. */
+  const okView =
+    lat !== null && lng !== null && z !== null &&
+    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 &&
+    Math.round(z) >= 1 && Math.round(z) <= 19;
+  return { view: okView ? { lat, lng, z: Math.round(z) } : null, item: q.get("item") || null };
+}
+
+function writeUrl({ push = false, item = CURRENT_ITEM_KEY } = {}) {
+  if (!URL_READY || APPLYING_URL) return;
+  const q = new URLSearchParams();
+  if (map) {
+    const c = map.getCenter();
+    q.set("lat", c.lat.toFixed(4));
+    q.set("lng", c.lng.toFixed(4));
+    q.set("z", String(Math.round(map.getZoom())));
+  }
+  if (item) q.set("item", item);
+  const qs = q.toString();
+  const url = qs ? `?${qs}` : location.pathname;
+  if (url === location.pathname + location.search) return;
+  (push ? history.pushState : history.replaceState).call(history, { item }, "", url);
+}
+
+function applyUrlState({ view, item }, { push = false } = {}) {
+  APPLYING_URL = true;
+  try {
+    if (view) {
+      PENDING_VIEW = view;
+      if (VIEW !== "map") setView("map");
+      map.invalidateSize();
+      map.setView([view.lat, view.lng], view.z);
+      PENDING_VIEW = null;
+    }
+    if (item) openItem(item, push);
+    else if (CURRENT_ITEM_KEY !== null) {
+      document.getElementById("lightbox").classList.remove("on");
+      document.getElementById("lb-body").innerHTML = "";
+      CURRENT_ITEM_KEY = null;
+    }
+  } finally {
+    APPLYING_URL = false;
+  }
+}
+
 /* ---------- boot ---------- */
 
 (async function boot() {
@@ -645,12 +784,27 @@ function render() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeLightbox();
   });
+  window.addEventListener("popstate", () => applyUrlState(readUrlState()));
 
   await loadAll();
   buildFacets();
   document.getElementById("loading").classList.add("off");
+  const initial = readUrlState();
+  PENDING_VIEW = initial.view; // suppress the default fit during the first render
   initMap();
   render();
+
+  /* Restore the shared link before declaring ready, so the first paint is the
+   * shared view rather than the default fit. Clicking Back from here lands on a
+   * URL with the item removed, which is why it does not push a new entry. */
+  if (initial.view) {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    applyUrlState({ view: initial.view, item: null });
+  }
+  PENDING_VIEW = null;
+  URL_READY = true;
+  if (initial.item) openItem(initial.item, false);
+
   window.__MEDIA_READY__ = true;
   window.__MEDIA_COUNT__ = ITEMS.length;
 })();
