@@ -97,8 +97,8 @@ function sourceZips(d) {
   const walk = (v, depth) => {
     if (depth > 4 || v == null) return;
     if (typeof v === "string") {
-      const m = v.match(/([A-Za-z0-9._-]+\.zip)\b/i);
-      if (m) out.add(m[1]);
+      const m = v.match(/([^\/\\:=(]+\.zip)\b/i);
+      if (m) out.add(m[1].trim());
       return;
     }
     if (Array.isArray(v)) return v.slice(0, 40).forEach((x) => walk(x, depth + 1));
@@ -160,10 +160,11 @@ const thumbFor = (it) => (it.yt ? ytThumb(it.yt) : it.preview);
  * existing shared link at a different clip. Every item has a unique ns/file. */
 const itemKey = (it) => `${it.ns}/${it.file || ""}`;
 const KEY_TO_ITEM = new Map();
+let ITEM_PUSHED = false; // true when an item entry was pushed by us (close = go back)
 
 const zipName = (s) => {
-  const m = String(s || "").match(/([A-Za-z0-9._-]+\.zip)\b/i);
-  return m ? m[1] : "";
+  const m = String(s || "").match(/([^\/\\:=(]+\.zip)\b/i);
+  return m ? m[1].trim() : "";
 };
 
 /* Zip provenance, display only and never a guess (precedence per Envoy):
@@ -603,6 +604,7 @@ function filterTo(ns) {
 /* ---------- lightbox ---------- */
 
 function openItem(idOrKey, push = true) {
+  const wasOpen = CURRENT_ITEM_KEY !== null;
   const it =
     typeof idOrKey === "number" ? ITEMS[idOrKey] : KEY_TO_ITEM.get(String(idOrKey));
   if (!it) {
@@ -614,7 +616,8 @@ function openItem(idOrKey, push = true) {
     setZipRow(null);
     document.getElementById("lightbox").classList.add("on");
     CURRENT_ITEM_KEY = String(idOrKey);
-    writeUrl({ push, item: CURRENT_ITEM_KEY });
+    if (push && !wasOpen) ITEM_PUSHED = true;
+    writeUrl({ push: push && !wasOpen, item: CURRENT_ITEM_KEY });
     return;
   }
   let body = "";
@@ -632,7 +635,8 @@ function openItem(idOrKey, push = true) {
   setZipRow(zipFor(it));
   document.getElementById("lightbox").classList.add("on");
   CURRENT_ITEM_KEY = itemKey(it);
-  writeUrl({ push, item: CURRENT_ITEM_KEY });
+  if (push && !wasOpen) ITEM_PUSHED = true;
+  writeUrl({ push: push && !wasOpen, item: CURRENT_ITEM_KEY });
 }
 
 /* "From: x.zip" for a known archive; an explicitly labelled candidate list when
@@ -656,7 +660,17 @@ function closeLightbox() {
   document.getElementById("lb-body").innerHTML = "";
   const wasOpen = CURRENT_ITEM_KEY !== null;
   CURRENT_ITEM_KEY = null;
-  if (wasOpen) writeUrl({ item: null });
+  if (!wasOpen) return;
+  /* If this open pushed an entry, step back rather than rewriting it. Rewriting
+   * leaves two identical no-item entries, so the next Back press does nothing
+   * visible. Falling back to replace when we did not push keeps a deep link
+   * opened on load from ejecting the visitor off the site. */
+  if (ITEM_PUSHED) {
+    ITEM_PUSHED = false;
+    history.back();
+    return;
+  }
+  writeUrl({ item: null });
 }
 
 /* ---------- views ---------- */
@@ -784,7 +798,10 @@ function applyUrlState({ view, item }, { push = false } = {}) {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeLightbox();
   });
-  window.addEventListener("popstate", () => applyUrlState(readUrlState()));
+  window.addEventListener("popstate", () => {
+    ITEM_PUSHED = false;
+    applyUrlState(readUrlState());
+  });
 
   await loadAll();
   buildFacets();
