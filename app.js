@@ -597,10 +597,35 @@ function setView(v) {
   render();
 }
 
+/* Mobile: the filter panel collapses behind a toggle so the map keeps the
+ * screen. The toggle shows how many filters are active, so a collapsed panel
+ * never hides the fact that results are narrowed. */
+function updateFacetToggle(shown) {
+  const t = document.getElementById("facet-toggle");
+  if (!t) return;
+  const n = FILTER.types.size + FILTER.nss.size;
+  t.textContent = n ? `Filters (${n})` : "Filters";
+  t.classList.toggle("active", n > 0);
+  t.title = `${shown} of ${ITEMS.length} items shown`;
+}
+
+function initFacetToggle() {
+  const t = document.getElementById("facet-toggle");
+  const panel = document.getElementById("facets");
+  if (!t || !panel) return;
+  t.addEventListener("click", () => {
+    const open = !panel.classList.contains("open");
+    panel.classList.toggle("open", open);
+    t.setAttribute("aria-expanded", String(open));
+    if (map) setTimeout(() => map.invalidateSize(), 60);
+  });
+}
+
 function render() {
   const items = visible();
   document.getElementById("stats").textContent =
     `${items.length} of ${ITEMS.length} items shown`;
+  updateFacetToggle(items.length);
   if (VIEW === "map") renderMap(items);
   else if (VIEW === "timeline") renderTimeline(items);
   else renderNames(items);
@@ -609,6 +634,7 @@ function render() {
 /* ---------- boot ---------- */
 
 (async function boot() {
+  initFacetToggle();
   document.querySelectorAll("#tabs button").forEach((b) =>
     b.addEventListener("click", () => setView(b.dataset.view))
   );
